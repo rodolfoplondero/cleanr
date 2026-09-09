@@ -3,7 +3,6 @@ use std::process::Command;
 use walkdir::WalkDir;
 
 pub struct ScanResult {
-    pub paths: Vec<PathBuf>,
     pub size_bytes: u64,
     pub file_count: u64,
 }
@@ -11,12 +10,10 @@ pub struct ScanResult {
 pub fn scan_dirs(dirs: &[PathBuf]) -> ScanResult {
     let mut size_bytes = 0u64;
     let mut file_count = 0u64;
-    let mut paths = Vec::new();
     for dir in dirs {
         if !dir.exists() {
             continue;
         }
-        paths.push(dir.clone());
         for entry in WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
             if entry.file_type().is_file() {
                 if let Ok(meta) = entry.metadata() {
@@ -27,7 +24,6 @@ pub fn scan_dirs(dirs: &[PathBuf]) -> ScanResult {
         }
     }
     ScanResult {
-        paths,
         size_bytes,
         file_count,
     }

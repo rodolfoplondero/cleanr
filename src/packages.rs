@@ -10,7 +10,6 @@ pub struct PackageUsage {
 
 pub struct CachedPackage {
     pub id: String, // folder name under .nuget/packages, lowercase
-    pub path: PathBuf,
     pub versions: Vec<String>, // version subfolder names
     pub size_bytes: u64,
 }
@@ -61,7 +60,6 @@ pub fn scan_nuget_cache(nuget_packages_dir: &Path) -> Vec<CachedPackage> {
             id,
             size_bytes: dir_size(&path),
             versions,
-            path,
         });
     }
     result

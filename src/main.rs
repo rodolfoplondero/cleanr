@@ -4,7 +4,7 @@ mod targets;
 
 use clap::{Parser, Subcommand};
 use cleaner::{clean_dir, human_size, scan_dirs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use targets::{find, ALL_TARGETS};
 
 #[derive(Parser)]
@@ -55,7 +55,7 @@ fn main() {
     }
 }
 
-fn list_packages(root: &PathBuf, show_projects: bool) {
+fn list_packages(root: &Path, show_projects: bool) {
     println!("Scanning {} for project.json files...\n", root.display());
     let usages = packages::scan_packages(root);
 
@@ -102,7 +102,7 @@ fn list_packages(root: &PathBuf, show_projects: bool) {
 
     let used_index = packages::used_version_index(&usages);
     let mut cached = packages::scan_nuget_cache(&nuget_dir);
-    cached.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    cached.sort_by_key(|b| std::cmp::Reverse(b.size_bytes));
 
     println!(
         "\n--- .nuget\\packages cache ({}) ---",
@@ -142,7 +142,7 @@ fn list_packages(root: &PathBuf, show_projects: bool) {
 }
 
 fn list() {
-    println!("{:<11} {:<9} {:>10}  {}", "TARGET", "DETECTED", "SIZE", "PATH");
+    println!("{:<11} {:<9} {:>10}  PATH", "TARGET", "DETECTED", "SIZE");
     for t in ALL_TARGETS {
         let detected = t.detected();
         let dirs = (t.dirs)();
