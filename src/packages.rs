@@ -103,6 +103,20 @@ pub fn cache_status(pkg: &CachedPackage, used: &HashMap<String, HashSet<String>>
     }
 }
 
+/// Delete a cached package's whole folder (every version) from the NuGet global-packages folder.
+/// Returns (bytes_removed, files_skipped); files in use are left behind.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))] // only the desktop UI removes single packages
+pub fn remove_cached_package(nuget_packages_dir: &Path, id: &str) -> (u64, u64) {
+    // Guard against ids like ".." or "a\b" escaping the cache folder.
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', ':']) {
+        return (0, 0);
+    }
+    let dir = nuget_packages_dir.join(id);
+    let (bytes, _files, skipped) = crate::cleaner::clean_dir(&dir);
+    let _ = std::fs::remove_dir(&dir);
+    (bytes, skipped)
+}
+
 /// Scan `root` for UiPath `project.json` files and tally NuGet dependency usage.
 pub fn scan_packages(root: &Path) -> Vec<PackageUsage> {
     let mut usage: HashMap<String, PackageUsage> = HashMap::new();

@@ -1,17 +1,31 @@
 mod cleaner;
+#[cfg(feature = "gui")]
+mod gui;
 mod packages;
 mod targets;
 
 use clap::{Parser, Subcommand};
-use cleaner::{clean_dir, human_size, scan_dirs};
+use cleaner::{human_size, scan_dirs, CleanOutcome, OpenAppAction, TargetGroup};
+use comfy_table::{
+    presets::UTF8_FULL, Cell, CellAlignment, ColumnConstraint, ContentArrangement, Table, Width,
+};
+use indicatif::{ProgressBar, ProgressStyle};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use targets::{find, ALL_TARGETS};
+use std::sync::Mutex;
+use targets::{find, reset_project_cache, ALL_TARGETS};
 
 #[derive(Parser)]
-#[command(name = "cleanr", about = "Clean dev tool caches and temp folders")]
+#[command(
+    name = "cleanr",
+    about = "Clean dev tool caches and temp folders. Without a command, opens the window.",
+    // Without the window feature there is nothing to open, so a command is required.
+    subcommand_required = cfg!(not(feature = "gui")),
+    arg_required_else_help = cfg!(not(feature = "gui"))
+)]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -20,14 +34,22 @@ enum Commands {
     List,
     /// Clean one or more targets. Dry-run unless --force is passed.
     Clean {
-        /// Target names to clean (npm, npx, nuget, pip, yarn, pnpm, cargo, gradle, maven, choco, temp)
+        /// Target names to clean; run `cleanr list` to see them all
         targets: Vec<String>,
-        /// Clean every target except maven (must be named explicitly)
+        /// Clean every default target (opt-in ones like maven, venv or node_modules must be named explicitly)
         #[arg(long)]
         all: bool,
         /// Actually delete files instead of dry-run
         #[arg(long)]
         force: bool,
+        /// Targets to leave out of --all, comma separated. `browsers` stands for chrome, edge,
+        /// brave, island and firefox.
+        #[arg(long, value_delimiter = ',')]
+        except: Vec<String>,
+        /// Never ask about open apps: leave them running and skip the files they hold open.
+        /// For scheduled runs.
+        #[arg(long)]
+        unattended: bool,
     },
     /// Scan for UiPath project.json files and tally NuGet package usage.
     Packages {
@@ -37,23 +59,62 @@ enum Commands {
         #[arg(long)]
         show_projects: bool,
     },
+    /// Open the desktop UI.
+    #[cfg(feature = "gui")]
+    Gui,
 }
 
 fn main() {
     let cli = Cli::parse();
-    match cli.command {
+    #[cfg(feature = "gui")]
+    let Some(command) = cli.command else {
+        hide_console();
+        open_window();
+        return;
+    };
+    #[cfg(not(feature = "gui"))]
+    let Some(command) = cli.command else { return };
+    match command {
         Commands::List => list(),
         Commands::Clean {
             targets,
             all,
             force,
-        } => clean(targets, all, force),
+            except,
+            unattended,
+        } => clean(targets, all, force, except, unattended),
         Commands::Packages { root, show_projects } => {
             let root = root.unwrap_or_else(|| dirs::home_dir().unwrap_or_default());
             list_packages(&root, show_projects);
         }
+        #[cfg(feature = "gui")]
+        Commands::Gui => open_window(),
     }
 }
+
+#[cfg(feature = "gui")]
+fn open_window() {
+    if let Err(e) = gui::run() {
+        eprintln!("Failed to start UI: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// Double-clicking the exe opens a console too; drop it so only the window shows.
+#[cfg(all(feature = "gui", windows))]
+fn hide_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FreeConsole() -> i32;
+    }
+    // SAFETY: plain Win32 call with no arguments; failing just leaves the console attached.
+    unsafe {
+        FreeConsole();
+    }
+}
+
+#[cfg(all(feature = "gui", not(windows)))]
+fn hide_console() {}
 
 fn list_packages(root: &Path, show_projects: bool) {
     println!("Scanning {} for project.json files...\n", root.display());
@@ -141,37 +202,131 @@ fn list_packages(root: &Path, show_projects: bool) {
     );
 }
 
+fn make_table(headers: &[&str], fixed_widths: &[u16]) -> Table {
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL)
+        .set_content_arrangement(ContentArrangement::DynamicFullWidth)
+        .set_width(120)
+        .set_header(headers.iter().copied());
+    for (i, &w) in fixed_widths.iter().enumerate() {
+        if let Some(col) = table.column_mut(i) {
+            col.set_constraint(ColumnConstraint::UpperBoundary(Width::Fixed(w)));
+        }
+    }
+    table
+}
+
 fn list() {
-    println!("{:<11} {:<9} {:>10}  PATH", "TARGET", "DETECTED", "SIZE");
-    for t in ALL_TARGETS {
-        let detected = t.detected();
-        let dirs = (t.dirs)();
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    reset_project_cache();
+    let spinner = ProgressBar::new_spinner();
+    spinner.set_style(ProgressStyle::with_template("{spinner} scanning {msg}").unwrap());
+
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<(&str, bool, u64, String)>> =
+        Mutex::new(Vec::with_capacity(ALL_TARGETS.len()));
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(2, 8);
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(t) = ALL_TARGETS.get(next.fetch_add(1, Relaxed)) {
+                    spinner.set_message(t.name);
+                    spinner.tick();
+                    let detected = t.detected();
+                    let dirs = (t.dirs)();
+                    let size_bytes = if detected { scan_dirs(&dirs).size_bytes } else { 0 };
+                    let paths = if dirs.is_empty() {
+                        "(native command only)".to_string()
+                    } else {
+                        dirs.iter()
+                            .map(|d| d.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    };
+                    results
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((t.name, detected, size_bytes, paths));
+                }
+            });
+        }
+    });
+    spinner.finish_and_clear();
+
+    let mut rows = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    rows.sort_by_key(|(_, _, size_bytes, _)| std::cmp::Reverse(*size_bytes));
+
+    let mut table = make_table(&["Target", "Detected", "Size", "Path"], &[12, 9, 11]);
+
+    for (name, detected, size_bytes, paths) in rows {
         let size = if detected {
-            human_size(scan_dirs(&dirs).size_bytes)
+            human_size(size_bytes)
         } else {
             "-".to_string()
         };
-        let paths = if dirs.is_empty() {
-            "(native command only)".to_string()
-        } else {
-            dirs.iter()
-                .map(|d| d.display().to_string())
-                .collect::<Vec<_>>()
-                .join("; ")
-        };
-        println!(
-            "{:<11} {:<9} {:>10}  {}",
-            t.name,
-            if detected { "yes" } else { "no" },
-            size,
-            paths
-        );
+        table.add_row(vec![
+            Cell::new(name),
+            Cell::new(if detected { "yes" } else { "no" }),
+            Cell::new(size).set_alignment(CellAlignment::Right),
+            Cell::new(paths),
+        ]);
+    }
+
+    println!("{table}");
+}
+
+/// Ask what to do about apps holding a target's files open. Without a terminal, clean anyway.
+fn ask_open_apps(target: &str, open: &[&str]) -> OpenAppAction {
+    if !std::io::stdin().is_terminal() {
+        return OpenAppAction::Ignore;
+    }
+    let labels: Vec<&str> = open.iter().map(|a| targets::app_label(a)).collect();
+    println!("\n{target}: {} is open and uses these files.", labels.join(", "));
+    loop {
+        print!("  [c]lose it  [f]orce close (unsaved work is lost)  [i]gnore (skip files in use)  [s]kip target > ");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        if std::io::stdin().read_line(&mut answer).unwrap_or(0) == 0 {
+            return OpenAppAction::Ignore;
+        }
+        match answer.trim().to_lowercase().as_str() {
+            "c" | "close" => return OpenAppAction::Close,
+            "f" | "force" => return OpenAppAction::ForceClose,
+            "i" | "ignore" => return OpenAppAction::Ignore,
+            "s" | "skip" => return OpenAppAction::Skip,
+            _ => {}
+        }
     }
 }
 
-fn clean(names: Vec<String>, all: bool, force: bool) {
+fn clean(names: Vec<String>, all: bool, force: bool, except: Vec<String>, unattended: bool) {
+    let mut skip: Vec<String> = vec![];
+    for e in except {
+        let e = e.trim().to_lowercase();
+        if e == "browsers" {
+            skip.extend(
+                ALL_TARGETS
+                    .iter()
+                    .filter(|t| t.group == TargetGroup::Browser)
+                    .map(|t| t.name.to_string()),
+            );
+        } else if find(&e).is_some() {
+            skip.push(e);
+        } else {
+            eprintln!("Unknown target in --except: {e}");
+            std::process::exit(1);
+        }
+    }
     let selected: Vec<&cleaner::Target> = if all {
-        ALL_TARGETS.iter().filter(|t| t.in_all).collect()
+        ALL_TARGETS
+            .iter()
+            .filter(|t| t.in_all && !skip.iter().any(|s| s == t.name))
+            .collect()
     } else {
         names
             .iter()
@@ -192,60 +347,64 @@ fn clean(names: Vec<String>, all: bool, force: bool) {
 
     let mut total_bytes = 0u64;
     let mut total_skipped = 0u64;
+    let mut rows: Vec<(&str, String, String)> = vec![];
+
+    let bar = ProgressBar::new(selected.len() as u64);
+    bar.set_style(
+        ProgressStyle::with_template("{bar:40.cyan/blue} {pos}/{len} {msg}")
+            .unwrap()
+            .progress_chars("##-"),
+    );
+
+    let mut running = if force { cleaner::running_processes() } else { Default::default() };
 
     for t in &selected {
-        if !t.detected() {
-            println!("[{}] not detected, skipping", t.name);
-            continue;
-        }
-
-        let dirs = (t.dirs)();
-        let scan = scan_dirs(&dirs);
-
-        if !force {
-            println!(
-                "[{}] would remove {} across {} files (dry-run)",
-                t.name,
-                human_size(scan.size_bytes),
-                scan.file_count
-            );
-            total_bytes += scan.size_bytes;
-            continue;
-        }
-
-        // Prefer the tool's own cache-clear command when available.
-        if t.run_native_clean() {
-            println!("[{}] cleaned via native command", t.name);
-            total_bytes += scan.size_bytes;
-            continue;
-        }
-
-        let mut removed_bytes = 0u64;
-        let mut skipped = 0u64;
-        for dir in &dirs {
-            let (b, _f, s) = clean_dir(dir);
-            removed_bytes += b;
-            skipped += s;
-        }
-        println!(
-            "[{}] removed {} ({} files skipped, in use)",
-            t.name,
-            human_size(removed_bytes),
-            skipped
-        );
-        total_bytes += removed_bytes;
-        total_skipped += skipped;
+        bar.set_message(t.name);
+        let open = t.open_apps(&running);
+        let outcome = if open.is_empty() {
+            t.clean(force)
+        } else {
+            let action = if unattended {
+                OpenAppAction::Ignore
+            } else {
+                bar.suspend(|| ask_open_apps(t.name, &open))
+            };
+            let outcome = t.clean_with_open_apps(&open, action);
+            // Closing apps changes what's running for the targets still to come (e.g. office after outlook).
+            running = cleaner::running_processes();
+            outcome
+        };
+        let size = match outcome {
+            CleanOutcome::NotDetected => "-".to_string(),
+            CleanOutcome::ReportOnly { bytes, .. } => human_size(bytes),
+            _ => human_size(outcome.bytes()),
+        };
+        rows.push((t.name, size, outcome.describe()));
+        total_bytes += outcome.bytes();
+        total_skipped += outcome.skipped();
+        bar.inc(1);
     }
+    bar.finish_and_clear();
+
+    let mut table = make_table(&["Target", "Size", "Result"], &[12, 11]);
+    for (name, size, result) in rows {
+        table.add_row(vec![
+            Cell::new(name),
+            Cell::new(size).set_alignment(CellAlignment::Right),
+            Cell::new(result),
+        ]);
+    }
+    println!("{table}");
 
     if force {
         println!(
-            "\nReclaimed {} total ({} files skipped in use)",
+            "Reclaimed {} total ({} files skipped in use)",
             human_size(total_bytes),
             total_skipped
         );
     } else {
         println!(
-            "\nDry-run total: {} would be reclaimed. Re-run with --force to delete.",
+            "Dry-run total: {} would be reclaimed. Re-run with --force to delete.",
             human_size(total_bytes)
         );
     }
