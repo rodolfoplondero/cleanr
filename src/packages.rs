@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use walkdir::WalkDir;
 
 pub struct PackageUsage {
@@ -119,6 +120,11 @@ pub fn remove_cached_package(nuget_packages_dir: &Path, id: &str) -> (u64, u64) 
 
 /// Scan `root` for UiPath `project.json` files and tally NuGet dependency usage.
 pub fn scan_packages(root: &Path) -> Vec<PackageUsage> {
+    scan_packages_cancellable(root, &AtomicBool::new(false))
+}
+
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn scan_packages_cancellable(root: &Path, cancel: &AtomicBool) -> Vec<PackageUsage> {
     let mut usage: HashMap<String, PackageUsage> = HashMap::new();
 
     for entry in WalkDir::new(root)
@@ -129,6 +135,9 @@ pub fn scan_packages(root: &Path) -> Vec<PackageUsage> {
         })
         .filter_map(|e| e.ok())
     {
+        if cancel.load(Relaxed) {
+            break;
+        }
         if entry.file_type().is_file() && entry.file_name() == "project.json" {
             let path = entry.path().to_path_buf();
             let Ok(content) = std::fs::read_to_string(&path) else {
