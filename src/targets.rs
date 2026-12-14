@@ -649,6 +649,185 @@ pub const ALL_TARGETS: &[Target] = &[
         native_clean: None,
         apps: &[],
     },
+    Target {
+        name: "cursor",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || {
+            vec![
+                appdata().join("Cursor").join("Cache"),
+                appdata().join("Cursor").join("CachedData"),
+                appdata().join("Cursor").join("CachedExtensionVSIXs"),
+                appdata().join("Cursor").join("logs"),
+            ]
+        },
+        native_clean: None,
+        apps: &["cursor.exe"],
+    },
+    Target {
+        name: "windsurf",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || {
+            vec![
+                appdata().join("Windsurf").join("Cache"),
+                appdata().join("Windsurf").join("CachedData"),
+                appdata().join("Windsurf").join("CachedExtensionVSIXs"),
+                appdata().join("Windsurf").join("logs"),
+            ]
+        },
+        native_clean: None,
+        apps: &["windsurf.exe"],
+    },
+    Target {
+        name: "scoop",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || vec![home().join("scoop").join("cache")],
+        native_clean: None,
+        apps: &[],
+    },
+    Target {
+        name: "winget",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || vec![std::env::temp_dir().join("WinGet")],
+        native_clean: None,
+        apps: &[],
+    },
+    Target {
+        name: "go-mod",
+        in_all: false, // downloaded Go module cache — opt-in only
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || vec![home().join("go").join("pkg").join("mod").join("cache")],
+        native_clean: Some(("go", &["clean", "-modcache"])),
+        apps: &[],
+    },
+    Target {
+        name: "flutter",
+        in_all: false, // Pub package cache — opt-in only
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || vec![local_appdata().join("Pub").join("Cache")],
+        native_clean: None,
+        apps: &[],
+    },
+    Target {
+        name: "android",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || {
+            vec![
+                home().join(".android").join("cache"),
+                home().join(".android").join("build-cache"),
+            ]
+        },
+        native_clean: None,
+        apps: &[],
+    },
+    Target {
+        name: "notion",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || electron_caches(&appdata().join("Notion")),
+        native_clean: None,
+        apps: &["notion.exe"],
+    },
+    Target {
+        name: "figma",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || electron_caches(&appdata().join("Figma")),
+        native_clean: None,
+        apps: &["figma.exe"],
+    },
+    Target {
+        name: "postman",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || electron_caches(&appdata().join("Postman")),
+        native_clean: None,
+        apps: &["postman.exe"],
+    },
+    Target {
+        name: "insomnia",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || electron_caches(&appdata().join("Insomnia")),
+        native_clean: None,
+        apps: &["insomnia.exe"],
+    },
+    Target {
+        name: "whatsapp",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: whatsapp_dirs,
+        native_clean: None,
+        apps: &["whatsapp.exe"],
+    },
+    Target {
+        name: "steam",
+        in_all: true,
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || {
+            let steam = PathBuf::from(r"C:\Program Files (x86)\Steam");
+            vec![
+                steam.join("appcache").join("httpcache"),
+                steam.join("depotcache"),
+                steam.join("steamapps").join("shadercache"),
+                steam.join("logs"),
+            ]
+        },
+        native_clean: None,
+        apps: &["steam.exe"],
+    },
+    Target {
+        name: "winsxs",
+        in_all: false, // runs DISM component cleanup (requires admin) — opt-in only
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || vec![],
+        native_clean: Some((
+            "Dism.exe",
+            &["/Online", "/Cleanup-Image", "/StartComponentCleanup"],
+        )),
+        apps: &[],
+    },
+    Target {
+        name: "hiberfil",
+        in_all: false,
+        group: TargetGroup::General,
+        report_only: Some("hibernation file; disable with `powercfg /h off` (admin) to remove"),
+        dirs: || vec![PathBuf::from(r"C:\hiberfil.sys")],
+        native_clean: None,
+        apps: &[],
+    },
+    Target {
+        name: "windows-logs",
+        in_all: false, // system-owned logs (may need admin) — opt-in only
+        group: TargetGroup::General,
+        report_only: None,
+        dirs: || {
+            vec![
+                PathBuf::from(r"C:\Windows\Logs\CBS"),
+                PathBuf::from(r"C:\Windows\Logs\DISM"),
+            ]
+        },
+        native_clean: None,
+        apps: &[],
+    },
 ];
 
 #[derive(Clone, Copy)]
@@ -724,7 +903,7 @@ fn walk_home_for_projects() -> [Vec<PathBuf>; 4] {
 }
 
 /// True when `dir` holds a .NET project file, so its bin/obj are build output.
-fn has_dotnet_project(dir: &Path) -> bool {
+pub fn has_dotnet_project(dir: &Path) -> bool {
     std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok()).any(|e| {
@@ -810,7 +989,7 @@ fn rustup_dirs() -> Vec<PathBuf> {
 }
 
 /// WSL distro and Docker Desktop virtual disks, which grow but never shrink on their own.
-fn find_vhdx() -> Vec<PathBuf> {
+pub fn find_vhdx() -> Vec<PathBuf> {
     let local = local_appdata();
     let mut files = vec![];
 
@@ -837,6 +1016,22 @@ fn find_vhdx() -> Vec<PathBuf> {
     files
 }
 
+fn whatsapp_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![];
+    if let Ok(entries) = std::fs::read_dir(local_appdata().join("Packages")) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("5319275A.WhatsAppDesktop_") {
+                let cache = entry.path().join("LocalCache");
+                if cache.exists() {
+                    dirs.push(cache);
+                }
+            }
+        }
+    }
+    dirs
+}
+
 /// Friendly name for a process image from `Target::apps`, for prompts.
 pub fn app_label(image: &str) -> &str {
     match image {
@@ -858,9 +1053,17 @@ pub fn app_label(image: &str) -> &str {
         "powerpnt.exe" => "PowerPoint",
         "onenote.exe" => "OneNote",
         "code.exe" => "VS Code",
+        "cursor.exe" => "Cursor",
+        "windsurf.exe" => "Windsurf",
         "devenv.exe" => "Visual Studio",
         "uipath.studio.exe" => "UiPath Studio",
         "uipath.assistant.exe" => "UiPath Assistant",
+        "notion.exe" => "Notion",
+        "figma.exe" => "Figma",
+        "postman.exe" => "Postman",
+        "insomnia.exe" => "Insomnia",
+        "whatsapp.exe" => "WhatsApp",
+        "steam.exe" => "Steam",
         other => other,
     }
 }
