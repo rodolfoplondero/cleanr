@@ -12,8 +12,10 @@ By default, cleanup operations run in dry-run mode so you can see what would be 
 - Uses native CLI commands where available, such as `npm cache clean`, `dotnet nuget locals`, `pip cache purge`, `pnpm store prune`, and `docker system prune`.
 - Skips locked or in-use files when cleaning directories.
 - Audits local NuGet caches (`~/.nuget/packages`) against UiPath `project.json` manifests to find stale and unused packages.
-- Keeps heavier or higher-risk targets (such as `maven`, `winupdate`, and `docker`) opt-in, excluding them from `--all`.
-- Opens a desktop window by default (run `cleanr` or double-click the exe) for scanning, selecting, and cleaning targets with a click. The command line is available through subcommands (`list`, `clean`, `packages`).
+- Scans local Git repositories to inspect `.git` sizes and loose objects, and runs `git gc` (optionally `--aggressive`) to compress packfiles and reclaim disk space.
+- Audits stale project folders (`node_modules`, `target`, `.venv`, `bin/obj`, `.next`, `__pycache__`, `.terraform`) by inactivity, finds large/old files and SHA-256 duplicate files, compacts WSL2/Docker `.vhdx` disks, and applies transparent NTFS LZX compression (`compact.exe`).
+- Keeps heavier or higher-risk targets (such as `maven`, `winupdate`, `winsxs`, and `docker`) opt-in, excluding them from `--all`.
+- Opens a desktop window by default (run `cleanr` or double-click the exe) with a left sidebar for scanning, selecting, and cleaning targets, plus native folder/file pickers, Recycle Bin safety toggle, search filters, Dark/Light theme, and background cancellation. The command line is available through subcommands (`list`, `clean`, `packages`, `git`, `projects`, `large`, `duplicates`, `vhdx`, `compact`, `explore`, `models`, `docker`, `history`, `schedule`).
 
 ---
 
@@ -118,16 +120,68 @@ The auditor groups cached packages into three states:
 - `stale`: The package ID is referenced by a project, but for a different version.
 - `UNUSED`: No scanned project references this package.
 
-### 4. Desktop UI (default)
+### 4. Git repository garbage collection (`git`)
+
+Scan a folder for standalone Git repositories (skipping worktrees, submodules, and busy repos with active locks/merges/rebases) and run `git gc` to compress `.git` folders:
+
+```powershell
+# Dry-run from user profile (default)
+cleanr git
+
+# Dry-run on a specific folder
+cleanr git C:\Users\Username\Projects
+
+# Run `git gc` on all discovered repositories
+cleanr git C:\Users\Username\Projects --force
+
+# Deeper delta recompression (`git gc --aggressive`, slower)
+cleanr git C:\Users\Username\Projects --force --aggressive
+```
+
+### 5. Stale projects, large files, duplicates, VHDX & NTFS compact
+
+```powershell
+# Stale project artifacts untouched for >= 30 days (dry-run; add --force to delete)
+cleanr projects [ROOT] --days 30
+
+# Large/old files in Downloads or ROOT (dry-run; add --force to delete)
+cleanr large [ROOT] --min-mb 100 --days 30
+
+# Byte-identical duplicate files (dry-run; add --force to delete extra copies)
+cleanr duplicates [ROOT] --min-mb 1
+
+# List or compact WSL2 / Docker Desktop .vhdx disks (compacting requires admin)
+cleanr vhdx [--force]
+
+# Transparent NTFS LZX compression on a cold folder (no files deleted)
+cleanr compact C:\Path\To\Folder [--force] [--uncompact]
+
+# Interactive disk space summary, AI models, granular Docker, history & daily schedule
+cleanr explore [PATH]
+cleanr models
+cleanr docker
+cleanr history
+cleanr schedule --enable 09:00
+```
+
+### 6. Desktop UI (default)
 
 ```powershell
 cleanr        # same as: cleanr gui
 ```
 
-Running the exe with no command opens a window with two tabs (use `list`, `clean` or `packages` to stay in the terminal):
+Running the exe with no command opens a window with a left sidebar, Dark/Light theme toggle, persistent settings, and a **Cancel** button during background jobs:
 
-- **Caches**: scans every target in parallel (rows appear as each finishes), with a treemap of sizes and sortable columns. Click a square to select that target. Checkboxes start on the `--all` set. Report-only targets are shown in a separate "Remove manually" section. **Dry run** previews; **Clean selected…** asks for confirmation (and prompts about any open apps) before deleting.
-- **Packages**: the same NuGet/UiPath audit as `cleanr packages`, with a treemap, sortable columns, filter for unused/stale packages, quick select (**Unused** / **Unused + stale**), and **Remove selected…** with confirmation and automatic rescan.
+- **Caches**: scans every target in parallel, treemap, search filter, sortable columns, dry-run, and open-app prompts.
+- **Explorer**: interactive WizTree-style disk space analyzer with drill-down treemap, breadcrumb bar, and Open in Explorer.
+- **Projects**: per-project stale build/dependency cleanup (`node_modules`, `target`, `.venv`, `bin/obj`, `.next`, `__pycache__`, `.terraform`) with inactivity filter (`All`, `>7d`, `>30d`, `>90d`), search filter, and Open in Explorer.
+- **Large Files**: scans Downloads or any folder for large/old files with search filter, Open in Explorer, and **Move to Recycle Bin** toggle.
+- **Duplicates**: groups byte-identical files (size + SHA-256) with Open in Explorer and **Move to Recycle Bin** toggle.
+- **Git**: repository scanner with `.git` treemap, loose-object sizes, search filter, optional `--aggressive` toggle, and automatic rescan.
+- **Packages**: NuGet/UiPath audit with treemap, search filter, unused/stale quick select, and removal.
+- **Models & Docker**: selective removal of local Ollama, HuggingFace, and PyTorch models, plus granular Docker build cache prune, image removal, and volume removal.
+- **Disk**: compacts WSL2/Docker `.vhdx` disks (with **Restart as Administrator** button when not elevated) and runs transparent NTFS LZX compression (`compact.exe /c /exe:lzx`).
+- **History & Auto**: lifetime reclaimed-space history log (`%LocalAppData%\cleanr\history.json`) and one-click Windows Task Scheduler setup (`cleanr-daily`).
 
 The UI is behind the default `gui` cargo feature. For a CLI-only binary, build with `cargo build --release --no-default-features`.
 
