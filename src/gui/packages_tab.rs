@@ -1,11 +1,14 @@
 use super::modals::{confirm_modal, ConfirmAction};
-use super::theme::{headline, signal, size_bytes_label, sort_header, Col, Sort};
+use super::theme::{
+    feature_banner, headline, pick_folder, signal, size_bytes_label, sort_header, Col, Sort,
+};
 use super::treemap::{treemap, TreemapItem};
 use crate::cleaner::human_size;
 use crate::packages::{self, CacheUsageStatus, CachedPackage, PackageUsage};
 use eframe::egui::{self, RichText};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 pub struct PackageReport {
     pub root: PathBuf,
@@ -15,8 +18,8 @@ pub struct PackageReport {
     pub cache: Option<Vec<(CachedPackage, CacheUsageStatus)>>,
 }
 
-pub fn scan_package_report(root: PathBuf) -> PackageReport {
-    let usages = packages::scan_packages(&root);
+pub fn scan_package_report(root: PathBuf, cancel: &AtomicBool) -> PackageReport {
+    let usages = packages::scan_packages_cancellable(&root, cancel);
     let nuget_dir = dirs::home_dir()
         .unwrap_or_default()
         .join(".nuget")
@@ -55,6 +58,7 @@ pub enum PackagesAction {
 
 pub struct PackagesState {
     pub root: String,
+    pub filter: String,
     pub report: Option<PackageReport>,
     pub only_reclaimable: bool,
     /// Ids of cached NuGet packages ticked for removal.
@@ -68,6 +72,7 @@ impl Default for PackagesState {
     fn default() -> Self {
         Self {
             root: dirs::home_dir().unwrap_or_default().display().to_string(),
+            filter: String::new(),
             report: None,
             only_reclaimable: false,
             selected: HashSet::new(),
@@ -85,12 +90,23 @@ impl PackagesState {
     pub fn ui(&mut self, ui: &mut egui::Ui, busy: bool) -> PackagesAction {
         let mut action = PackagesAction::None;
 
+        feature_banner(
+            ui,
+            "Scans a folder for UiPath project.json manifests and audits your local NuGet cache (~/.nuget/packages).",
+            "Unused packages are not referenced by any scanned project; stale means another version is pinned. Removed packages re-download automatically on restore.",
+        );
+
         ui.horizontal(|ui| {
             ui.label("Root folder:");
             ui.add_enabled(
                 !busy,
-                egui::TextEdit::singleline(&mut self.root).desired_width(420.0),
+                egui::TextEdit::singleline(&mut self.root).desired_width(380.0),
             );
+            if ui.add_enabled(!busy, egui::Button::new("Browse…")).clicked() {
+                if let Some(dir) = pick_folder(&self.root) {
+                    self.root = dir;
+                }
+            }
             if ui.add_enabled(!busy, egui::Button::new("Scan")).clicked() {
                 action = PackagesAction::Scan;
             }
@@ -209,6 +225,13 @@ impl PackagesState {
             if ui.add_enabled(!busy, egui::Button::new("None")).clicked() {
                 select(|_| false);
             }
+            ui.separator();
+            ui.label("Filter:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .desired_width(150.0)
+                    .hint_text("package id…"),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.checkbox(&mut self.only_reclaimable, "Only unused / stale");
             });
@@ -277,8 +300,14 @@ impl PackagesState {
                             CacheUsageStatus::StaleVersion => 1,
                             CacheUsageStatus::Used => 2,
                         };
-                        let mut sorted: Vec<&(CachedPackage, CacheUsageStatus)> =
-                            visible.iter().map(|(_, item)| *item).collect();
+                        let query = self.filter.trim().to_lowercase();
+                        let mut sorted: Vec<&(CachedPackage, CacheUsageStatus)> = visible
+                            .iter()
+                            .map(|(_, item)| *item)
+                            .filter(|(p, _)| {
+                                query.is_empty() || p.id.to_lowercase().contains(&query)
+                            })
+                            .collect();
                         sorted.sort_by(|a, b| {
                             let ord = match sort.col {
                                 Col::Size => a.0.size_bytes.cmp(&b.0.size_bytes),

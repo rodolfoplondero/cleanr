@@ -1,5 +1,7 @@
 use super::modals::{confirm_modal, open_apps_modal, ConfirmAction, OpenAppsModalAction};
-use super::theme::{headline, paths_label, signal, size_bytes_label, sort_header, Col, Sort};
+use super::theme::{
+    feature_banner, headline, paths_label, signal, size_bytes_label, sort_header, Col, Sort,
+};
 use super::treemap::{treemap, TreemapItem};
 use crate::cleaner::{human_size, running_processes, OpenAppAction, Target};
 use eframe::egui::{self, Color32, RichText};
@@ -60,6 +62,7 @@ pub enum CachesAction {
 pub struct CachesState {
     pub rows: Vec<TargetRow>,
     pub sort: Sort,
+    pub filter: String,
     pub confirm_clean: bool,
     /// Set after the delete confirmation when some targets' apps are open: what to do about each.
     pub open_apps: Option<Vec<OpenAppChoice>>,
@@ -74,6 +77,7 @@ impl Default for CachesState {
                 col: Col::Size,
                 desc: true,
             },
+            filter: String::new(),
             confirm_clean: false,
             open_apps: None,
             clean_summary: None,
@@ -124,11 +128,25 @@ impl CachesState {
                     r.selected = false;
                 }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .desired_width(160.0)
+                        .hint_text("filter target…"),
+                );
+                ui.label("Filter:");
+            });
         });
         scan_clicked
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, busy: bool) -> CachesAction {
+        feature_banner(
+            ui,
+            "Measures and clears caches from browsers, IDEs, package managers, desktop apps, and Windows temp folders.",
+            "Defaults are safe to delete and recreated on demand. Opt-in targets (Docker, WinSxS, Maven, Playwright, etc.) stay unchecked; open apps are prompted or skipped.",
+        );
+
         if self.rows.is_empty() {
             let scan = self.toolbar(ui, busy);
             ui.add_space(24.0);
@@ -245,8 +263,17 @@ impl CachesState {
                         ui.end_row();
 
                         let sort = self.sort;
+                        let query = self.filter.trim().to_lowercase();
                         let mut order: Vec<usize> = (0..self.rows.len())
-                            .filter(|&i| self.rows[i].target.report_only.is_none())
+                            .filter(|&i| {
+                                self.rows[i].target.report_only.is_none()
+                                    && (query.is_empty()
+                                        || self.rows[i]
+                                            .target
+                                            .name
+                                            .to_lowercase()
+                                            .contains(&query))
+                            })
                             .collect();
                         order.sort_by(|&a, &b| {
                             let (ra, rb) = (&self.rows[a], &self.rows[b]);

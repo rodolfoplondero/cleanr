@@ -148,6 +148,66 @@ pub fn size_bytes_label(ui: &mut egui::Ui, bytes: u64, accent: Option<Color32>) 
     });
 }
 
+/// Compact top banner explaining what a tab does and how to use it safely.
+pub fn feature_banner(ui: &mut egui::Ui, summary: &str, guidance: &str) {
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(12, 9));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(summary).size(15.0).strong());
+        ui.add_space(2.0);
+        ui.label(RichText::new(guidance).size(13.5).weak());
+    });
+    ui.add_space(6.0);
+}
+
+/// Open a native folder picker starting at `current` (if it exists).
+pub fn pick_folder(current: &str) -> Option<String> {
+    let mut dlg = rfd::FileDialog::new();
+    let p = std::path::Path::new(current.trim());
+    if p.is_dir() {
+        dlg = dlg.set_directory(p);
+    } else if let Some(parent) = p.parent().filter(|p| p.is_dir()) {
+        dlg = dlg.set_directory(parent);
+    }
+    dlg.pick_folder().map(|p| p.display().to_string())
+}
+
+/// Open a native file picker starting at `current` (or its parent folder).
+pub fn pick_file(current: &str) -> Option<String> {
+    let mut dlg = rfd::FileDialog::new();
+    let p = std::path::Path::new(current.trim());
+    if p.is_dir() {
+        dlg = dlg.set_directory(p);
+    } else if let Some(parent) = p.parent().filter(|p| p.is_dir()) {
+        dlg = dlg.set_directory(parent);
+    }
+    dlg.pick_file().map(|p| p.display().to_string())
+}
+
+/// Reveal a file or folder in Windows Explorer.
+pub fn open_in_explorer(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("explorer.exe");
+        cmd.creation_flags(0x0800_0000);
+        if path.is_file() {
+            cmd.arg(format!("/select,{}", path.display()));
+        } else {
+            cmd.arg(path);
+        }
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}
+
 /// First path, with a "(+N)" count and every path on hover.
 pub fn paths_label(ui: &mut egui::Ui, paths: &[PathBuf]) {
     let all = if paths.is_empty() {
